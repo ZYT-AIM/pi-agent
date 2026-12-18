@@ -30,6 +30,7 @@ import type {
 } from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
+import { limitHistoricalImages } from "../utils/image-history.ts";
 import { parseStreamingJson } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import {
@@ -167,7 +168,12 @@ export function convertResponsesMessages<TApi extends Api>(
 		return `${normalizedCallId}|${normalizedItemId}`;
 	};
 
-	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
+	// Keep the gateway GPT image-history policy when using Responses.
+	const requestMessages =
+		model.provider === "remote-models" && ["gpt-6-astra", "gpt-6.1-sol"].includes(model.id)
+			? limitHistoricalImages(context.messages)
+			: context.messages;
+	const transformedMessages = transformMessages(requestMessages, model, normalizeToolCallId);
 
 	const includeSystemPrompt = options?.includeSystemPrompt ?? true;
 	if (includeSystemPrompt && context.systemPrompt) {

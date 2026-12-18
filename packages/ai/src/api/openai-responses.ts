@@ -316,7 +316,13 @@ function buildParams(
 				: "medium";
 			params.reasoning = {
 				effort: effort as NonNullable<typeof params.reasoning>["effort"],
-				summary: options?.reasoningSummary || "auto",
+				// Request readable summaries for the project's GPT-6 gateway models.
+				// This does not change reasoning effort or guarantee nonempty summaries.
+				summary:
+					options?.reasoningSummary ||
+					(model.provider === "remote-models" && ["gpt-6-astra", "gpt-6.1-sol"].includes(model.id)
+						? "detailed"
+						: "auto"),
 			};
 			params.include = ["reasoning.encrypted_content"];
 		} else if (model.provider !== "github-copilot" && model.thinkingLevelMap?.off !== null) {
