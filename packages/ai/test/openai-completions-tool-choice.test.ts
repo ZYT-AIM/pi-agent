@@ -195,6 +195,51 @@ describe("openai-completions tool_choice", () => {
 		expect("strict" in (tool ?? {})).toBe(false);
 	});
 
+	it("normalizes homogeneous tuple schemas for providers that require one array items schema", async () => {
+		const model: Model<"openai-completions"> = {
+			id: "qwen3.8-27b",
+			name: "Qwen 3.8 27B",
+			...localOpenAICompletionsModel,
+			compat: { requiresSingleSchemaArrayItems: true },
+		};
+		const tools: Tool[] = [
+			{
+				name: "vln_move",
+				description: "Move to a visible target",
+				parameters: Type.Object({
+					bbox: Type.Tuple([Type.Integer(), Type.Integer(), Type.Integer(), Type.Integer()]),
+				}),
+			},
+		];
+		let payload: unknown;
+
+		await streamSimple(
+			model,
+			{
+				messages: [{ role: "user", content: "Move", timestamp: Date.now() }],
+				tools,
+			},
+			{
+				apiKey: "test",
+				onPayload: (params: unknown) => {
+					payload = params;
+				},
+			},
+		).result();
+
+		const params = (payload ?? mockState.lastParams) as {
+			tools?: Array<{
+				function?: { parameters?: { properties?: { bbox?: Record<string, unknown> } } };
+			}>;
+		};
+		expect(params.tools?.[0]?.function?.parameters?.properties?.bbox).toMatchObject({
+			type: "array",
+			items: { type: "integer" },
+			minItems: 4,
+			maxItems: 4,
+		});
+	});
+
 	it("maps Groq Qwen reasoning levels to default reasoning_effort", async () => {
 		const model = getModel("groq", "qwen/qwen3.6-27b")!;
 		let payload: unknown;
@@ -1298,6 +1343,7 @@ describe("openai-completions tool_choice", () => {
 				chatTemplateArgs: {},
 				zaiToolStream: false,
 				supportsStrictMode: true,
+				requiresSingleSchemaArrayItems: false,
 				supportsOpenAIGrammarTools: false,
 				sendSessionAffinityHeaders: false,
 				sessionAffinityFormat: "openai",

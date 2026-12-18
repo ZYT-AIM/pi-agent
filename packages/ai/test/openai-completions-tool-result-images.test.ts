@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertMessages } from "../src/api/openai-completions.ts";
+import { convertMessages, stream } from "../src/api/openai-completions.ts";
 import { getModel } from "../src/compat.ts";
 import type {
 	AssistantMessage,
@@ -28,6 +28,7 @@ const compat: Omit<Required<OpenAICompletionsCompat>, "deferredToolsMode"> & {
 	supportsUsageInStreaming: true,
 	supportsFinishReason: true,
 	maxTokensField: "max_completion_tokens",
+	toolResultFormat: "separate",
 	requiresToolResultName: false,
 	requiresAssistantAfterToolResult: false,
 	requiresThinkingAsText: false,
@@ -40,6 +41,7 @@ const compat: Omit<Required<OpenAICompletionsCompat>, "deferredToolsMode"> & {
 	zaiToolStream: false,
 	supportsThinkingTokenBudget: false,
 	supportsStrictMode: true,
+	requiresSingleSchemaArrayItems: false,
 	supportsOpenAIGrammarTools: false,
 	cacheControlFormat: "anthropic",
 	sendSessionAffinityHeaders: false,
@@ -152,5 +154,118 @@ describe("openai-completions convertMessages", () => {
 		expect(toolMessage).toBeTruthy();
 		expect(toolMessage?.content).toBe("(no tool output)");
 		expect(toolMessage?.content).not.toContain("see attached image");
+	});
+});
+
+function qwenContext(results: ToolResultMessage[]): { model: Model<"openai-completions">; context: Context } {
+	const model: Model<"openai-completions"> = {
+		...getModel("openai", "gpt-4o-mini"),
+		api: "openai-completions",
+		provider: "sglang-local",
+		id: "qwen-test",
+		input: ["text", "image"],
+		compat: { toolResultFormat: "qwen" },
+	};
+	return {
+		model,
+		context: {
+			messages: [
+				{ role: "user", content: "Observe", timestamp: 0 },
+				{
+					role: "assistant",
+					content: results.map((result) => ({
+						type: "toolCall",
+						id: result.toolCallId,
+						name: result.toolName,
+						arguments: {},
+					})),
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: 1,
+				},
+				...results,
+			],
+		},
+	};
+}
+
+describe("Qwen multimodal tool responses", () => {
+	it("resolves the model compatibility flag in the actual request payload", async () => {
+		const { model, context } = qwenContext([buildToolResult("tool-1", 2)]);
+		let payload: unknown;
+		const events = stream(model, context, {
+			apiKey: "test",
+			onPayload: (value) => {
+				payload = value;
+				throw new Error("payload captured; no network request");
+			},
+		});
+		await events.result();
+		expect(payload).toMatchObject({
+			messages: [
+				{ role: "user" },
+				{ role: "assistant" },
+				{
+					role: "user",
+					content: [
+						{ type: "text", text: "<tool_response>\n" },
+						{ type: "text", text: "Read image file [image/png]" },
+						{ type: "image_url" },
+						{ type: "text", text: "\n</tool_response>" },
+					],
+				},
+			],
+		});
+	});
+	it("preserves interleaved text and images without changing the session", () => {
+		const result = buildToolResult("tool-1", 2);
+		result.content.push({ type: "text", text: "between" }, { type: "image", mimeType: "image/jpeg", data: "second" });
+		const { model, context } = qwenContext([result]);
+		const original = structuredClone(context);
+		const messages = convertMessages(model, context, { ...compat, toolResultFormat: "qwen" });
+		expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+		expect(messages[2].content).toEqual([
+			{ type: "text", text: "<tool_response>\n" },
+			{ type: "text", text: "Read image file [image/png]" },
+			{ type: "image_url", image_url: { url: "data:image/png;base64,ZmFrZQ==" } },
+			{ type: "text", text: "between" },
+			{ type: "image_url", image_url: { url: "data:image/jpeg;base64,second" } },
+			{ type: "text", text: "\n</tool_response>" },
+		]);
+		expect(context).toEqual(original);
+	});
+	it("groups consecutive image-only and text-only results in order", () => {
+		const image = buildToolResult("tool-1", 2);
+		image.content = image.content.filter((block) => block.type === "image");
+		const text = buildEmptyToolResult("tool-2", 3);
+		text.content = [{ type: "text", text: "ok" }];
+		const { model, context } = qwenContext([image, text]);
+		const messages = convertMessages(model, context, { ...compat, toolResultFormat: "qwen" });
+		expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+		expect(messages[2].content).toEqual([
+			{ type: "text", text: "<tool_response>\n" },
+			{ type: "image_url", image_url: { url: "data:image/png;base64,ZmFrZQ==" } },
+			{ type: "text", text: "\n</tool_response>" },
+			{ type: "text", text: "\n<tool_response>\n" },
+			{ type: "text", text: "ok" },
+			{ type: "text", text: "\n</tool_response>" },
+		]);
+	});
+	it("preserves whitespace for text-only results", () => {
+		const text = buildEmptyToolResult("tool-1", 2);
+		text.content = [{ type: "text", text: "ok\n" }];
+		const { model, context } = qwenContext([text]);
+		const messages = convertMessages(model, context, { ...compat, toolResultFormat: "qwen" });
+		expect(messages[2]).toEqual({
+			role: "user",
+			content: [
+				{ type: "text", text: "<tool_response>\n" },
+				{ type: "text", text: "ok\n" },
+				{ type: "text", text: "\n</tool_response>" },
+			],
+		});
 	});
 });

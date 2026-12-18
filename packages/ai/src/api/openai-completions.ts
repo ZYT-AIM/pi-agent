@@ -157,8 +157,9 @@ interface OpenAICompatCacheControl {
 
 type ResolvedOpenAICompletionsCompat = Omit<
 	Required<OpenAICompletionsCompat>,
-	"cacheControlFormat" | "deferredToolsMode" | "supportsThinkingTokenBudget"
+	"cacheControlFormat" | "deferredToolsMode" | "supportsThinkingTokenBudget" | "toolResultFormat"
 > & {
+	toolResultFormat?: OpenAICompletionsCompat["toolResultFormat"];
 	cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
 	deferredToolsMode?: OpenAICompletionsCompat["deferredToolsMode"];
 	supportsThinkingTokenBudget?: OpenAICompletionsCompat["supportsThinkingTokenBudget"];
@@ -1241,6 +1242,31 @@ export function convertMessages(
 			}
 			params.push(assistantMsg);
 		} else if (msg.role === "toolResult") {
+			if (compat.toolResultFormat === "qwen") {
+				// Qwen's template accepts already wrapped user messages, as used in SFT.
+				// This also preserves whitespace that native tool rendering would trim.
+				const content: Array<ChatCompletionContentPartText | ChatCompletionContentPartImage> = [];
+				let end = i;
+				for (; end < transformedMessages.length && transformedMessages[end].role === "toolResult"; end++) {
+					const result = transformedMessages[end] as ToolResultMessage;
+					content.push({ type: "text", text: `${end === i ? "" : "\n"}<tool_response>\n` });
+					for (const block of result.content) {
+						if (isTextContentBlock(block)) {
+							content.push({ type: "text", text: sanitizeSurrogates(block.text) });
+						} else if (isImageContentBlock(block) && model.input.includes("image")) {
+							content.push({
+								type: "image_url",
+								image_url: { url: `data:${block.mimeType};base64,${block.data}` },
+							});
+						}
+					}
+					content.push({ type: "text", text: "\n</tool_response>" });
+				}
+				params.push({ role: "user", content });
+				i = end - 1;
+				lastRole = "toolResult";
+				continue;
+			}
 			const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
 			const deferredToolNames = new Set<string>();
 			let j = i;
@@ -1334,6 +1360,29 @@ export function convertMessages(
 	return params;
 }
 
+function normalizeHomogeneousTupleSchemas(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(normalizeHomogeneousTupleSchemas);
+	if (value === null || typeof value !== "object") return value;
+
+	const schema = Object.fromEntries(
+		Object.entries(value).map(([key, child]) => [key, normalizeHomogeneousTupleSchemas(child)]),
+	) as Record<string, unknown>;
+	if (schema.type !== "array" || !Array.isArray(schema.items) || schema.items.length === 0) return schema;
+
+	const [first, ...rest] = schema.items;
+	const serializedFirst = JSON.stringify(first);
+	if (!rest.every((item) => JSON.stringify(item) === serializedFirst)) return schema;
+
+	const tupleLength = schema.items.length;
+	const { additionalItems: _additionalItems, ...normalized } = schema;
+	return {
+		...normalized,
+		items: first,
+		minItems: typeof schema.minItems === "number" ? schema.minItems : tupleLength,
+		maxItems: typeof schema.maxItems === "number" ? schema.maxItems : tupleLength,
+	};
+}
+
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
@@ -1363,7 +1412,9 @@ function convertTools(
 			function: {
 				name: tool.name,
 				description: tool.description,
-				parameters: tool.parameters as Record<string, unknown>, // TypeBox already generates JSON Schema
+				parameters: (compat.deferredToolsMode === "kimi" || compat.requiresSingleSchemaArrayItems
+					? normalizeHomogeneousTupleSchemas(tool.parameters)
+					: tool.parameters) as Record<string, unknown>, // TypeBox already generates JSON Schema
 				// Only include strict if provider supports it. Some reject unknown fields.
 				...(compat.supportsStrictMode !== false && { strict: strict ?? false }),
 			},
@@ -1498,6 +1549,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		supportsUsageInStreaming: true,
 		supportsFinishReason: true,
 		maxTokensField: useMaxTokens ? "max_tokens" : "max_completion_tokens",
+		toolResultFormat: "separate",
 		requiresToolResultName: false,
 		requiresAssistantAfterToolResult: false,
 		requiresThinkingAsText: false,
@@ -1520,6 +1572,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		zaiToolStream: false,
 		supportsThinkingTokenBudget: false,
 		supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia,
+		requiresSingleSchemaArrayItems: provider === "sglang-local",
 		supportsOpenAIGrammarTools: false,
 		cacheControlFormat,
 		sendSessionAffinityHeaders: false,
@@ -1550,6 +1603,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
 		supportsUsageInStreaming: model.compat.supportsUsageInStreaming ?? detected.supportsUsageInStreaming,
 		supportsFinishReason: model.compat.supportsFinishReason ?? detected.supportsFinishReason,
 		maxTokensField: model.compat.maxTokensField ?? detected.maxTokensField,
+		toolResultFormat: model.compat.toolResultFormat ?? detected.toolResultFormat,
 		requiresToolResultName: model.compat.requiresToolResultName ?? detected.requiresToolResultName,
 		requiresAssistantAfterToolResult:
 			model.compat.requiresAssistantAfterToolResult ?? detected.requiresAssistantAfterToolResult,
@@ -1565,6 +1619,8 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
 		zaiToolStream: model.compat.zaiToolStream ?? detected.zaiToolStream,
 		supportsThinkingTokenBudget: model.compat.supportsThinkingTokenBudget ?? detected.supportsThinkingTokenBudget,
 		supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
+		requiresSingleSchemaArrayItems:
+			model.compat.requiresSingleSchemaArrayItems ?? detected.requiresSingleSchemaArrayItems,
 		supportsOpenAIGrammarTools: model.compat.supportsOpenAIGrammarTools ?? detected.supportsOpenAIGrammarTools,
 		cacheControlFormat: model.compat.cacheControlFormat ?? detected.cacheControlFormat,
 		sendSessionAffinityHeaders: model.compat.sendSessionAffinityHeaders ?? detected.sendSessionAffinityHeaders,

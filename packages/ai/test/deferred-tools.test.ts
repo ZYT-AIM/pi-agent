@@ -80,6 +80,21 @@ function makeTool(name: string): Tool {
 	};
 }
 
+function makeTupleTool(name: string): Tool {
+	return {
+		name,
+		description: `The ${name} tuple tool`,
+		parameters: Type.Object({
+			bbox: Type.Tuple([
+				Type.Integer({ minimum: 0, maximum: 999 }),
+				Type.Integer({ minimum: 0, maximum: 999 }),
+				Type.Integer({ minimum: 0, maximum: 999 }),
+				Type.Integer({ minimum: 0, maximum: 999 }),
+			]),
+		}),
+	};
+}
+
 function makeUserMessage(timestamp: number): UserMessage {
 	return { role: "user", content: "Hello", timestamp };
 }
@@ -346,6 +361,30 @@ describe("deferred tools", () => {
 		expect(payload.messages[systemToolIndex]?.tools?.map((tool) => tool.function.name)).toEqual(["late_tool"]);
 	});
 
+	it("normalizes homogeneous tuple schemas only for Kimi", async () => {
+		const kimiContext: Context = { messages: [makeUserMessage(1)], tools: [makeTupleTool("move")] };
+		const kimiPayload = await capturePayload<KimiPayload>(makeKimiModel("kimi"), kimiContext);
+		const kimiBbox = kimiPayload.tools?.[0]?.function.parameters?.properties as
+			| Record<string, Record<string, unknown>>
+			| undefined;
+		expect(kimiBbox?.bbox).toMatchObject({
+			type: "array",
+			items: { type: "integer", minimum: 0, maximum: 999 },
+			minItems: 4,
+			maxItems: 4,
+		});
+		expect(kimiBbox?.bbox).not.toHaveProperty("additionalItems");
+
+		const openAIContext: Context = { messages: [makeUserMessage(1)], tools: [makeTupleTool("move")] };
+		const openAIPayload = await capturePayload<KimiPayload>(makeKimiModel(), openAIContext);
+		const openAIBbox = openAIPayload.tools?.[0]?.function.parameters?.properties as
+			| Record<string, Record<string, unknown>>
+			| undefined;
+		expect(openAIBbox?.bbox.items).toHaveLength(4);
+		expect(openAIBbox?.bbox).toMatchObject({ additionalItems: false, minItems: 4 });
+		expect(openAIBbox?.bbox).not.toHaveProperty("maxItems");
+	});
+
 	it("emits Kimi deferred schemas after all tool results in a batch", () => {
 		const context = makeContext([makeTool("base_tool"), makeTool("late_tool"), makeTool("later_tool")]);
 		context.messages.splice(3, 0, {
@@ -371,6 +410,7 @@ describe("deferred tools", () => {
 			chatTemplateArgs: {},
 			zaiToolStream: false,
 			supportsStrictMode: false,
+			requiresSingleSchemaArrayItems: false,
 			supportsOpenAIGrammarTools: false,
 			cacheControlFormat: undefined,
 			sendSessionAffinityHeaders: false,
