@@ -72,6 +72,8 @@ export interface SkillFrontmatter {
 }
 
 export interface Skill {
+	/** Model-visible location when the loader and tool workspaces differ. */
+	promptPath?: string;
 	name: string;
 	description: string;
 	filePath: string;
@@ -332,7 +334,16 @@ function loadSkillFromFile(
  * Skills with disableModelInvocation=true are excluded from the prompt
  * (they can only be invoked explicitly via /skill:name commands).
  */
-export function formatSkillsForPrompt(skills: Skill[]): string {
+export function skillPromptPath(skill: Skill, cwd: string): string {
+	if (skill.promptPath) return skill.promptPath;
+	// Prefer the workspace link even when discovery resolved its repository target.
+	const local = join(cwd, CONFIG_DIR_NAME, "skills", skill.name, "SKILL.md");
+	const target =
+		existsSync(local) && canonicalizePath(local) === canonicalizePath(skill.filePath) ? local : skill.filePath;
+	return relative(cwd, target).split(sep).join("/") || "SKILL.md";
+}
+
+export function formatSkillsForPrompt(skills: Skill[], cwd?: string): string {
 	const visibleSkills = skills.filter((s) => !s.disableModelInvocation);
 
 	if (visibleSkills.length === 0) {
@@ -342,7 +353,7 @@ export function formatSkillsForPrompt(skills: Skill[]): string {
 	const lines = [
 		"\n\nThe following skills provide specialized instructions for specific tasks.",
 		"Use the read tool to load a skill's file when the task matches its description.",
-		"When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.",
+		"Skill locations are relative to the current workspace when a workspace is provided. Run workspace-relative commands from the workspace; resolve skill-relative references against the skill directory. Keep workspace paths relative in tool commands.",
 		"",
 		"<available_skills>",
 	];
@@ -351,7 +362,7 @@ export function formatSkillsForPrompt(skills: Skill[]): string {
 		lines.push("  <skill>");
 		lines.push(`    <name>${escapeXml(skill.name)}</name>`);
 		lines.push(`    <description>${escapeXml(skill.description)}</description>`);
-		lines.push(`    <location>${escapeXml(skill.filePath)}</location>`);
+		lines.push(`    <location>${escapeXml(cwd ? skillPromptPath(skill, cwd) : skill.filePath)}</location>`);
 		lines.push("  </skill>");
 	}
 

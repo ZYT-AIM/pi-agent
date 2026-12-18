@@ -63,7 +63,7 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 		// Append skills section (only if read tool is available)
 		const customPromptHasRead = !selectedTools || selectedTools.includes("read");
 		if (customPromptHasRead && skills.length > 0) {
-			prompt += formatSkillsForPrompt(skills);
+			prompt += formatSkillsForPrompt(skills, cwd);
 		}
 
 		prompt += `\nCurrent working directory: ${promptCwd}`;
@@ -153,7 +153,7 @@ Pi documentation (read only when the user asks about pi itself, its SDK, extensi
 
 	// Append skills section (only if read tool is available)
 	if (hasRead && skills.length > 0) {
-		prompt += formatSkillsForPrompt(skills);
+		prompt += formatSkillsForPrompt(skills, cwd);
 	}
 
 	prompt += `\nCurrent working directory: ${promptCwd}`;

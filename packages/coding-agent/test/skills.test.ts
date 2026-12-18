@@ -227,6 +227,19 @@ describe("skills", () => {
 			expect(result).toBe("");
 		});
 
+		it("uses workspace relative skill locations for model prompts", () => {
+			const skill = createTestSkill({
+				name: "visual",
+				description: "Visual helper",
+				filePath: "/private/episode/.pi/skills/visual/SKILL.md",
+				baseDir: "/private/episode/.pi/skills/visual",
+			});
+			const prompt = formatSkillsForPrompt([skill], "/private/episode");
+			expect(prompt).toContain("<location>.pi/skills/visual/SKILL.md</location>");
+			expect(prompt).not.toContain("/private/episode");
+			expect(prompt).not.toContain("use that absolute path");
+		});
+
 		it("should format skills as XML", () => {
 			const skills: Skill[] = [
 				createTestSkill({
