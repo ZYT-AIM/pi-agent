@@ -51,6 +51,30 @@ type SessionWithExtensionEmitHook = {
 };
 
 describe("AgentSession retry", () => {
+	it("loads a backoff cap without changing library defaults or provider retry settings", () => {
+		const manager = SettingsManager.inMemory({
+			retry: { maxRetries: 10, maxBackoffMs: 32000, provider: { maxRetryDelayMs: 60000 } },
+		});
+		expect(manager.getRetrySettings()).toEqual({
+			enabled: true,
+			maxRetries: 10,
+			baseDelayMs: 2000,
+			maxBackoffMs: 32000,
+		});
+		expect(manager.getProviderRetrySettings().maxRetryDelayMs).toBe(60000);
+		expect(SettingsManager.inMemory().getRetrySettings()).toEqual({
+			enabled: true,
+			maxRetries: 3,
+			baseDelayMs: 2000,
+		});
+	});
+
+	it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])("rejects invalid backoff cap %s", (maxBackoffMs) => {
+		const manager = SettingsManager.inMemory();
+		manager.applyOverrides({ retry: { maxBackoffMs } });
+		expect(() => manager.getRetrySettings()).toThrow("finite non-negative");
+	});
+
 	let session: AgentSession;
 	let tempDir: string;
 
@@ -71,6 +95,8 @@ describe("AgentSession retry", () => {
 	async function createSession(options?: {
 		failCount?: number;
 		maxRetries?: number;
+		baseDelayMs?: number;
+		maxBackoffMs?: number;
 		delayAssistantMessageEndMs?: number;
 	}) {
 		const failCount = options?.failCount ?? 1;
@@ -108,7 +134,14 @@ describe("AgentSession retry", () => {
 		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
 		const modelRegistry = await createModelRegistry(authStorage, tempDir);
 		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
-		settingsManager.applyOverrides({ retry: { enabled: true, maxRetries, baseDelayMs: 1 } });
+		settingsManager.applyOverrides({
+			retry: {
+				enabled: true,
+				maxRetries,
+				baseDelayMs: options?.baseDelayMs ?? 1,
+				maxBackoffMs: options?.maxBackoffMs,
+			},
+		});
 
 		session = new AgentSession({
 			agent,
@@ -145,6 +178,33 @@ describe("AgentSession retry", () => {
 
 		expect(created.getCallCount()).toBe(2);
 		expect(events).toEqual(["start:1", "end:success=true"]);
+		expect(created.session.isRetrying).toBe(false);
+	});
+
+	it("caps all ten retry waits and exhausts after eleven requests", async () => {
+		const created = await createSession({ failCount: 99, maxRetries: 10, baseDelayMs: 2, maxBackoffMs: 32 });
+		const delays: number[] = [];
+		const ends: boolean[] = [];
+		created.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") delays.push(event.delayMs);
+			if (event.type === "auto_retry_end") ends.push(event.success);
+		});
+		await created.session.prompt("Test");
+		expect(created.getCallCount()).toBe(11);
+		expect(delays).toEqual([2, 4, 8, 16, 32, 32, 32, 32, 32, 32]);
+		expect(ends).toEqual([false]);
+	});
+
+	it("can cancel a capped backoff without issuing another request", async () => {
+		const created = await createSession({ failCount: 99, maxRetries: 10, baseDelayMs: 64000, maxBackoffMs: 32000 });
+		created.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") {
+				expect(event.delayMs).toBe(32000);
+				queueMicrotask(() => created.session.abortRetry());
+			}
+		});
+		await created.session.prompt("Test");
+		expect(created.getCallCount()).toBe(1);
 		expect(created.session.isRetrying).toBe(false);
 	});
 

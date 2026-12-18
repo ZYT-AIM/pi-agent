@@ -44,6 +44,7 @@ import {
 	modelsAreEqual,
 	type RetryCallbacks,
 	resetApiProviders,
+	retryBackoffMs,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
@@ -2699,7 +2700,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const delayMs = settings.baseDelayMs * 2 ** (this._retryAttempt - 1);
+		const delayMs = retryBackoffMs(settings, this._retryAttempt);
 
 		this._emit({
 			type: "auto_retry_start",

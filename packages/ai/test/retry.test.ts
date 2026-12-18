@@ -79,6 +79,30 @@ describe("provider retry classification", () => {
 });
 
 describe("retryAssistantCall", () => {
+	it("caps ten retries at 32 seconds and then returns the failure", async () => {
+		vi.useFakeTimers();
+		try {
+			const produce = vi.fn(async () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "429" }));
+			const delays: number[] = [];
+			const result = retryAssistantCall(
+				produce,
+				{ enabled: true, maxRetries: 10, baseDelayMs: 2000, maxBackoffMs: 32000 },
+				undefined,
+				{
+					onRetryScheduled: (_attempt, _max, delay) => {
+						delays.push(delay);
+					},
+				},
+			);
+			await vi.runAllTimersAsync();
+			expect((await result).stopReason).toBe("error");
+			expect(produce).toHaveBeenCalledTimes(11);
+			expect(delays).toEqual([2000, 4000, 8000, 16000, 32000, 32000, 32000, 32000, 32000, 32000]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	const disabled: RetryPolicy = { enabled: false, maxRetries: 3, baseDelayMs: 0 };
 	const enabled: RetryPolicy = { enabled: true, maxRetries: 3, baseDelayMs: 0 };
 

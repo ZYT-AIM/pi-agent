@@ -100,6 +100,16 @@ export interface RetryPolicy {
 	maxRetries: number;
 	/** Base delay in ms. Per-attempt delay is `baseDelayMs * 2^(attempt-1)` before jitter. */
 	baseDelayMs: number;
+	/** Optional upper bound for each backoff sleep in milliseconds. */
+	maxBackoffMs?: number;
+}
+
+/** Shared by agent turns and summarization retries. */
+export function retryBackoffMs(policy: Pick<RetryPolicy, "baseDelayMs" | "maxBackoffMs">, attempt: number): number {
+	if (policy.maxBackoffMs !== undefined && (!Number.isFinite(policy.maxBackoffMs) || policy.maxBackoffMs < 0)) {
+		throw new Error("retry.maxBackoffMs must be a finite non-negative number");
+	}
+	return Math.min(policy.baseDelayMs * 2 ** (attempt - 1), policy.maxBackoffMs ?? Number.POSITIVE_INFINITY);
 }
 
 /** Optional callbacks emitted by {@link retryAssistantCall} around each retry. */
@@ -192,7 +202,7 @@ export async function retryAssistantCall(
 
 		attempt++;
 		lastRetry = { attempt, errorMessage: response.errorMessage || "Unknown error" };
-		const delayMs = policy!.baseDelayMs * 2 ** (attempt - 1);
+		const delayMs = retryBackoffMs(policy!, attempt);
 		await callbacks?.onRetryScheduled?.(attempt, maxAttempts, delayMs, lastRetry.errorMessage);
 
 		// Normalize aborts during retry backoff to the same AssistantMessage shape as
